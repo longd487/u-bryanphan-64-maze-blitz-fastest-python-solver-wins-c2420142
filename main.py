@@ -4,16 +4,87 @@ import os
 _TRANS = bytes.maketrans(b".#SE", b"\x00\x01\x02\x03")
 # Switch-to-plain recoding: S-visited merges into wall, E-visited reopens.
 _SWITCH = bytes.maketrans(b"\x02\x03", b"\x01\x00")
+# Bitset mask encoding: open/S/E -> '1', wall -> '0' for int(..., 2).
+_BITS = bytes.maketrans(b".#SE", b"1011")
 
 
 def solve(R, C, rows):
     # Flat grid, stride C+1: a wall column separates rows, wall rows cap top
     # and bottom, so all four neighbours of any open cell are in bounds.
     W = C + 1
-    wall = b"\x01" * C
-    g = bytearray(b"\x01".join([wall] + rows + [wall])).translate(_TRANS)
-    s = g.index(2)
-    e = g.index(3)
+    wall = b"#" * C
+    joined = b"#".join([wall] + rows + [wall])
+    s = joined.index(83)  # 'S'
+    e = joined.index(69)  # 'E'
+    if e in (s - 1, s + 1, s - W, s + W):
+        return 1
+    if (joined[s - 1] == 35 and joined[s + 1] == 35
+            and joined[s - W] == 35 and joined[s + W] == 35):
+        return -1
+    if (joined[e - 1] == 35 and joined[e + 1] == 35
+            and joined[e - W] == 35 and joined[e + W] == 35):
+        return -1
+    cells = R * C
+    # Wall density from a strided sample (~4096 probes): dispatch below is
+    # a heuristic, and an exact count costs a full scan on every case.
+    step = max(1, len(joined) // 4096)
+    sample = joined[::step]
+    walls = sample.count(35) * len(joined) // len(sample) - (R + 2 * C + 1)
+    # Corridor-like mazes (perfect/serpentine, dense random) have very long
+    # paths: bitset BFS pays O(grid) big-int work per level, so the cell
+    # loop wins there. Everywhere else bitset expansion is far cheaper.
+    if (walls * 2 >= cells
+            or (cells >= 4096 and walls * 100 >= 46 * cells)
+            or (cells >= 6000 and walls * 100 >= 44 * cells)):
+        return _solve_cells(joined, W, s, e)
+    return _solve_bits(joined, W, s, e)
+
+
+def _solve_bits(joined, W, s, e):
+    # Bidirectional BFS with frontiers as Python int bitmasks: one level is
+    # four shifts + masks in C, independent of frontier size. Bit position
+    # of cell index i is N-1-i (int(bits, 2) parses row-major), so the
+    # neighbours u+1/u-1/u+W/u-W are >>1/<<1/>>W/<<W. open_mask has 0 bits
+    # at every wall including the separator column/rows, so shifted bits
+    # landing on walls are cleared by the mask. Same strict-alternation
+    # invariant as the cell version: when one side's new frontier touches
+    # the other side's visited set, da + db is the exact shortest distance.
+    N = len(joined)
+    open_mask = int(joined.translate(_BITS), 2)
+    fa = 1 << (N - 1 - s)
+    fb = 1 << (N - 1 - e)
+    va = fa
+    vb = fb
+    ua = open_mask ^ fa  # open cells not yet visited from S
+    ub = open_mask ^ fb  # open cells not yet visited from E
+    da = 0
+    db = 0
+    while fa and fb:
+        da += 1
+        exp = (fa >> 1) | (fa << 1) | (fa >> W) | (fa << W)
+        if exp & vb:
+            return da + db
+        cand = exp & ua
+        ua ^= cand
+        va |= cand
+        fa = cand
+        if not fa:
+            return -1
+        db += 1
+        exp = (fb >> 1) | (fb << 1) | (fb >> W) | (fb << W)
+        if exp & va:
+            return da + db
+        cand = exp & ub
+        ub ^= cand
+        vb |= cand
+        fb = cand
+        if not fb:
+            return -1
+    return -1
+
+
+def _solve_cells(joined, W, s, e):
+    g = bytearray(joined).translate(_TRANS)
     fa = [s]
     fb = [e]
     da = 0
